@@ -77,6 +77,7 @@ where
     /// If no publish has happened, or the map has been destroyed, this function returns `None`.
     ///
     /// See [`MapReadRef`].
+    #[inline]
     pub fn enter(&self) -> Option<MapReadRef<'_, K, V, M, S>> {
         let guard = self.handle.enter()?;
         if !guard.ready {
@@ -101,6 +102,7 @@ where
     }
 
     /// Internal version of `get_and`
+    #[inline]
     fn get_raw<Q: ?Sized>(&self, key: &Q) -> Option<ReadGuard<'_, Values<V, S>>>
     where
         K: Borrow<Q>,

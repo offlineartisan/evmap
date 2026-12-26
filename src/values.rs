@@ -58,6 +58,7 @@ where
 
 impl<T, S> Values<T, S> {
     /// Returns the number of values.
+    #[inline]
     pub fn len(&self) -> usize {
         match self.0 {
             ValuesInner::Short(ref v) => v.len(),
@@ -66,6 +67,7 @@ impl<T, S> Values<T, S> {
     }
 
     /// Returns true if the bag holds no values.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         match self.0 {
             ValuesInner::Short(ref v) => v.is_empty(),
@@ -74,6 +76,7 @@ impl<T, S> Values<T, S> {
     }
 
     /// Returns the number of values that can be held without reallocating.
+    #[inline]
     pub fn capacity(&self) -> usize {
         match self.0 {
             ValuesInner::Short(ref v) => v.capacity(),
@@ -96,6 +99,7 @@ impl<T, S> Values<T, S> {
     /// This is mostly intended for use when you are working with no more than one value per key.
     /// If there are multiple values stored for this key, there are no guarantees to which element
     /// is returned.
+    #[inline]
     pub fn get_one(&self) -> Option<&T> {
         match self.0 {
             ValuesInner::Short(ref v) => v.get(0).map(|v| &**v),
@@ -107,6 +111,7 @@ impl<T, S> Values<T, S> {
     ///
     /// The value may be any borrowed form of `T`, but [`Hash`] and [`Eq`] on the borrowed form
     /// *must* match those for the value type.
+    #[inline]
     pub fn contains<Q: ?Sized>(&self, value: &Q) -> bool
     where
         Aliased<T, crate::aliasing::NoDrop>: Borrow<Q>,
@@ -193,6 +198,23 @@ where
 {
     pub(crate) fn new() -> Self {
         ValuesInner::Short(smallvec::SmallVec::new())
+    }
+
+    #[inline]
+    pub(crate) fn from_single(value: Aliased<T, D>) -> Self {
+        ValuesInner::Short(smallvec::SmallVec::from_buf([value]))
+    }
+
+    #[inline]
+    pub(crate) fn replace(&mut self, value: Aliased<T, D>) {
+        match self {
+            ValuesInner::Short(ref mut v) if !v.spilled() && v.len() == 1 => {
+                v[0] = value;
+            }
+            _ => {
+                *self = ValuesInner::Short(smallvec::SmallVec::from_buf([value]));
+            }
+        }
     }
 
     pub(crate) fn with_capacity_and_hasher(capacity: usize, hasher: &S) -> Self {
@@ -349,7 +371,8 @@ where
                 ValuesInner::Short(s.iter().map(|v| v.alias().change_drop()).collect())
             }
             ValuesInner::Long(l) => {
-                let mut long = hashbag::HashBag::with_hasher(hasher.clone());
+                let mut long =
+                    hashbag::HashBag::with_capacity_and_hasher(l.set_len(), hasher.clone());
                 long.extend(l.set_iter().map(|(v, n)| (v.alias().change_drop(), n)));
                 ValuesInner::Long(long)
             }
@@ -451,5 +474,47 @@ mod tests {
         // Now we have short values!
         assert!(v.is_short());
         assert_eq!(v.capacity(), 1);
+    }
+
+    #[test]
+    fn replace_short_spilled_and_long() {
+        let hasher = RandomState::default();
+        let mut v = Values(ValuesInner::new());
+
+        // Replace on empty inline Short
+        v.0.replace(Aliased::from(10));
+        assert!(v.is_short());
+        assert_eq!(v.capacity(), 1);
+        assert_eq!(v.get_one(), Some(&10));
+
+        // Replace on 1-element inline Short (in-place fast path)
+        v.0.replace(Aliased::from(20));
+        assert!(v.is_short());
+        assert_eq!(v.capacity(), 1);
+        assert_len!(v, 1);
+        assert_eq!(v.get_one(), Some(&20));
+
+        // Spill Short to heap, then replace back to inline Short
+        for i in 0..8 {
+            v.0.push(Aliased::from(i), &hasher);
+        }
+        assert!(v.is_short());
+        assert!(v.capacity() > 1);
+        v.0.replace(Aliased::from(99));
+        assert!(v.is_short());
+        assert_eq!(v.capacity(), 1);
+        assert_len!(v, 1);
+        assert_eq!(v.get_one(), Some(&99));
+
+        // Promote to Long HashBag, then replace back to inline Short
+        for i in 0..BAG_THRESHOLD {
+            v.0.push(Aliased::from(i), &hasher);
+        }
+        assert!(!v.is_short());
+        v.0.replace(Aliased::from(77));
+        assert!(v.is_short());
+        assert_eq!(v.capacity(), 1);
+        assert_len!(v, 1);
+        assert_eq!(v.get_one(), Some(&77));
     }
 }

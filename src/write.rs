@@ -310,31 +310,31 @@ where
         let hasher = other.data.hasher();
         match *op {
             Operation::Replace(ref key, ref mut value) => {
-                let vs = self
-                    .data
-                    .entry(key.clone())
-                    .or_insert_with(ValuesInner::new);
-
-                // truncate vector
-                vs.clear();
-
-                // implicit shrink_to_fit on replace op
-                // so it will switch back to inline allocation for the subsequent push.
-                vs.shrink_to_fit();
-
-                vs.push(unsafe { value.alias() }, hasher);
+                if let Some(vs) = self.data.get_mut(key) {
+                    vs.replace(unsafe { value.alias() });
+                } else {
+                    self.data.insert(
+                        key.clone(),
+                        ValuesInner::from_single(unsafe { value.alias() }),
+                    );
+                }
             }
             Operation::Clear(ref key) => {
-                self.data
-                    .entry(key.clone())
-                    .or_insert_with(ValuesInner::new)
-                    .clear();
+                if let Some(vs) = self.data.get_mut(key) {
+                    vs.clear();
+                } else {
+                    self.data.insert(key.clone(), ValuesInner::new());
+                }
             }
             Operation::Add(ref key, ref mut value) => {
-                self.data
-                    .entry(key.clone())
-                    .or_insert_with(ValuesInner::new)
-                    .push(unsafe { value.alias() }, hasher);
+                if let Some(vs) = self.data.get_mut(key) {
+                    vs.push(unsafe { value.alias() }, hasher);
+                } else {
+                    self.data.insert(
+                        key.clone(),
+                        ValuesInner::from_single(unsafe { value.alias() }),
+                    );
+                }
             }
             Operation::RemoveEntry(ref key) => {
                 #[cfg(not(feature = "indexed"))]
@@ -378,14 +378,16 @@ where
                     }
                 }
             },
-            Operation::Reserve(ref key, additional) => match self.data.entry(key.clone()) {
-                Entry::Occupied(mut entry) => {
-                    entry.get_mut().reserve(additional, hasher);
+            Operation::Reserve(ref key, additional) => {
+                if let Some(vs) = self.data.get_mut(key) {
+                    vs.reserve(additional, hasher);
+                } else {
+                    self.data.insert(
+                        key.clone(),
+                        ValuesInner::with_capacity_and_hasher(additional, hasher),
+                    );
                 }
-                Entry::Vacant(entry) => {
-                    entry.insert(ValuesInner::with_capacity_and_hasher(additional, hasher));
-                }
-            },
+            }
             Operation::MarkReady => {
                 self.ready = true;
             }
@@ -420,13 +422,14 @@ where
         //   and at the end of scope we revert to `NoDrop`, so all is well.
         let hasher = other.data.hasher();
         match op {
-            Operation::Replace(key, value) => {
-                let v = inner.data.entry(key).or_insert_with(ValuesInner::new);
-                v.clear();
-                v.shrink_to_fit();
-
-                v.push(unsafe { value.change_drop() }, hasher);
-            }
+            Operation::Replace(key, value) => match inner.data.entry(key) {
+                Entry::Occupied(mut entry) => {
+                    entry.get_mut().replace(unsafe { value.change_drop() });
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(ValuesInner::from_single(unsafe { value.change_drop() }));
+                }
+            },
             Operation::Clear(key) => {
                 inner
                     .data
@@ -440,11 +443,14 @@ where
                 //   if absorb_first dropped the value, then `value` is the only alias
                 //   if absorb_first did not drop the value, then `value` will not be dropped here
                 //   either, and at the end of scope we revert to `NoDrop`, so all is well.
-                inner
-                    .data
-                    .entry(key)
-                    .or_insert_with(ValuesInner::new)
-                    .push(unsafe { value.change_drop() }, hasher);
+                match inner.data.entry(key) {
+                    Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(unsafe { value.change_drop() }, hasher);
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(ValuesInner::from_single(unsafe { value.change_drop() }));
+                    }
+                }
             }
             Operation::RemoveEntry(key) => {
                 #[cfg(not(feature = "indexed"))]
